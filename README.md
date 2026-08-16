@@ -1,56 +1,93 @@
-# Manipulator Control in MuJoCo: Classical and Modern Kinematics on a 7-DOF Arm
+# Joint-Space Control of a 7-DOF Manipulator in MuJoCo
 
-A simulation study of forward/inverse kinematics and joint-space control for the
-Franka Emika Panda, implemented in [MuJoCo](https://mujoco.org/). The project
-implements inverse kinematics from scratch (damped least squares) and a
-gravity-compensated PD controller, then evaluates end-effector tracking on
-parametric trajectories.
-
-> **Question this project explores:** How accurately can a numerically-solved
-> (damped least-squares) IK plus joint-space PD controller track a Cartesian
-> trajectory on a 7-DOF arm, and how does damping trade off tracking accuracy
-> against stability near kinematic singularities?
+A simulation study of joint-space PD control with gravity compensation on the
+Franka Emika Panda, built with [MuJoCo](https://mujoco.org/). The project
+implements a computed-torque-style controller and investigates how gain
+selection affects steady-state error and stability.
 
 ## Motivation
 
-I first met manipulator kinematics in an undergraduate robotics course
-(Denavit–Hartenberg convention, forward/inverse kinematics). This project
-extends that foundation two ways: (1) it re-derives the kinematics using the
-**product-of-exponentials** formulation from Lynch & Park's *Modern Robotics*,
-and (2) it moves from paper derivations to a working simulation with closed-loop
-control and quantitative tracking evaluation.
+I first encountered manipulator kinematics in an undergraduate robotics course
+(Denavit–Hartenberg convention, forward and inverse kinematics). This project
+moves from paper derivations to a working simulation: modelling a real 7-DOF
+arm, commanding its actuators, and reasoning about the closed-loop behaviour
+that results.
 
-## What's implemented
+## Current status
 
-- **Forward kinematics** — read from MuJoCo and cross-checked against a
-  hand-derived DH forward-kinematics chain (they agree to numerical precision).
-- **Inverse kinematics** — damped least-squares (Levenberg–Marquardt) solver
-  built on the analytic Jacobian, `src/kinematics.py`.
-- **Joint-space PD control** with gravity/Coriolis compensation
-  (computed-torque style), `src/controllers.py`.
-- **Trajectory tracking** — circle and figure-eight reference paths, with
-  end-effector error logged and plotted, `src/trajectories.py`.
+**Implemented and working:**
 
-## Results
+- Loading and simulating the Franka Emika Panda (MuJoCo Menagerie model)
+- Joint-space PD controller with gravity/Coriolis compensation
+  (`src/controllers.py`)
+- Per-joint gain tuning, scaled to each joint's effective inertia
+- Forward kinematics read from the simulator (`src/kinematics.py`)
 
-*(fill in after your runs — e.g. mean/max tracking error, and the
-damping-vs-singularity finding)*
+**In progress / planned:**
 
-![tracking error](media/tracking_error.png)
+- Minimum-jerk trajectory generation for smooth point-to-point motion
+  (scaffolded in `src/trajectories.py`, not yet validated)
+- Damped least-squares inverse kinematics (stubbed, not yet implemented)
+- Cartesian trajectory tracking with quantitative error analysis
 
-| Trajectory | Mean error (mm) | Max error (mm) |
-|------------|-----------------|----------------|
-| Circle     | —               | —              |
-| Figure-8   | —               | —              |
+## Controller
 
-**Damping study:** with `damping = 0`, joint velocities spike sharply as the
-arm approaches a stretched-out (near-singular) configuration; adding damping
-bounds the step at the cost of a small steady tracking error. *(Add your plot.)*
+The control law is a joint-space PD with feedforward compensation:
+
+```
+tau = Kp * (q_target - q) - Kd * q_dot + h(q, q_dot)
+```
+
+where `h(q, q_dot)` is the vector of gravity, Coriolis and centrifugal terms,
+obtained from MuJoCo's `qfrc_bias`. Feeding these forward cancels the arm's own
+dynamics so the PD law acts on an approximately gravity-free system.
+
+Gains are per-joint rather than scalar, because the effective inertia at each
+joint differs substantially — joint 1 swings the entire arm, while joint 7
+rotates only the hand:
+
+```python
+Kp = [600, 600, 600, 600, 250, 150, 50]
+Kd = [140, 140, 140, 140,  55,  40, 12]
+```
+
+## Findings
+
+**1. Gravity compensation eliminates steady-state error.**
+With the `qfrc_bias` feedforward term disabled, the arm settles visibly below
+its commanded pose. The offset is small rather than dramatic, which is itself
+informative: the steady-state error scales inversely with `Kp`, so the stiff
+proportional gains used here only need a small deflection to generate enough
+restoring torque to balance gravity. This also illustrates why raising `Kp` is
+not a substitute for feedforward compensation — driving the error to zero that
+way would require unbounded stiffness, which becomes unstable long before it
+becomes accurate.
+
+**2. Excessive derivative gain destabilises the controller.**
+Increasing `Kd` from the initial values reduced oscillation as expected.
+Continuing to increase it, however, caused oscillation to _return_. In
+continuous time, added damping should not induce oscillation; the behaviour
+arises because the simulation advances in discrete steps, with the damping
+torque computed from the velocity at the start of each step and held constant
+across it. At high `Kd`, the torque applied over a full timestep overshoots the
+velocity correction and reverses the joint, producing step-to-step oscillation.
+Achievable gains are therefore bounded above by the integration timestep — the
+practical reason real manipulator controllers run at 1 kHz or higher.
+
+**3. Fixed gains cannot be optimal across the workspace.**
+No single gain pair fully settles the arm. The manipulator's dynamics are
+configuration-dependent — the inertia seen at each joint changes as the arm
+moves, and the joints are dynamically coupled — so a fixed-gain PD law is
+necessarily a compromise, tuned for acceptable behaviour across poses rather
+than optimal behaviour at any one. Addressing this properly requires the full
+computed-torque law with the inertia matrix evaluated online; the gravity
+compensation used here is its simplest component.
 
 ## Setup
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
+python -m venv .venv
+.venv\Scripts\activate          # Windows;  source .venv/bin/activate on Linux/macOS
 pip install -r requirements.txt
 git clone https://github.com/google-deepmind/mujoco_menagerie
 ```
@@ -58,30 +95,27 @@ git clone https://github.com/google-deepmind/mujoco_menagerie
 ## Run
 
 ```bash
-# Week 1: hold a target against gravity (works out of the box)
 python scripts/run_demo.py --mode hold
-
-# Week 3: track a trajectory (needs your IK implementation first)
-python scripts/run_demo.py --mode track --shape circle
-python scripts/plot_error.py
 ```
+
+The arm moves to a target configuration and holds it against gravity.
 
 ## Project structure
 
 ```
 src/
-  kinematics.py     FK (read from sim) + damped-least-squares IK
-  controllers.py    joint-space PD (+ optional Cartesian/operational-space)
-  trajectories.py   circle, figure-8, minimum-jerk time-scaling
+  controllers.py    joint-space PD with gravity compensation
+  kinematics.py     forward kinematics; IK stub (not yet implemented)
+  trajectories.py   circle, figure-8, minimum-jerk time-scaling (untested)
 scripts/
-  run_demo.py       main loop: hold / track
-  plot_error.py     tracking-error figure for this README
+  run_demo.py       simulation entry point
+  plot_error.py     tracking-error plotting (for future tracking work)
 ```
 
 ## References
 
-- K. M. Lynch and F. C. Park, *Modern Robotics: Mechanics, Planning, and
-  Control*, Cambridge University Press. (Free PDF from the authors.)
+- K. M. Lynch and F. C. Park, _Modern Robotics: Mechanics, Planning, and
+  Control_, Cambridge University Press.
 - MuJoCo documentation and the DeepMind `mujoco_menagerie` model zoo.
 
 ## License
