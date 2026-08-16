@@ -15,7 +15,7 @@ N_ARM = 7
 # Panda; expect to tune them. Higher KP = stiffer/faster but risks overshoot
 # and instability; KD damps oscillation.
 DEFAULT_KP = np.array([600, 600, 600, 600, 250, 150, 50], dtype=float)
-DEFAULT_KD = np.array([50, 50, 50, 50, 20, 15, 5], dtype=float)
+DEFAULT_KD = np.array([140, 140, 140, 140, 70, 50, 18], dtype=float)
 
 
 def joint_space_pd(data, q_target, kp=DEFAULT_KP, kd=DEFAULT_KD):
