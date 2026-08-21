@@ -1,15 +1,10 @@
 """
-Main entry point: load the Panda, hold a target with joint-space PD,
-and (once IK is implemented) track a Cartesian trajectory.
+Main entry point: load the Panda and run one of three modes.
 
 Usage:
-    python scripts/run_demo.py --mode hold
-    python scripts/run_demo.py --mode track --shape circle
-
-The --mode track path calls your IK — it will raise NotImplementedError
-until you implement damped_least_squares_ik in src/kinematics.py. That's
-intended: get 'hold' working first (Week 1), then implement IK (Week 2),
-then 'track' works (Week 3).
+    python scripts/run_demo.py --mode hold     # hold a pose against gravity
+    python scripts/run_demo.py --mode smooth   # min-jerk point-to-point move
+    python scripts/run_demo.py --mode track    # Cartesian tracking (needs IK, not yet implemented)
 """
 
 import argparse
@@ -33,11 +28,13 @@ PANDA_XML = os.environ.get(
 )
 
 HOME_Q = np.array([0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8])
-
+POSE_A = np.array([0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8])
+POSE_B = np.array([0.8, -0.3, 0.2, -1.5, 0.0, 1.2, 0.5])
+DURATION = 3.0   # seconds for the move
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["hold", "track"], default="hold")
+    parser.add_argument("--mode", choices=["hold", "track", "smooth"], default="hold")
     parser.add_argument("--shape", choices=["circle", "figure8"], default="circle")
     args = parser.parse_args()
 
@@ -52,15 +49,15 @@ def main():
     model = mujoco.MjModel.from_xml_path(PANDA_XML)
     data = mujoco.MjData(model)
     ee_id = get_ee_id(model)
-
+    model.opt.timestep = 0.001    
     # Start near home.
-    data.qpos[:N_ARM] = HOME_Q
+    data.qpos[:N_ARM] = POSE_A
     mujoco.mj_forward(model, data)
     ee_home, _ = forward_kinematics(model, data, ee_id)
     print(f"EE home position: {ee_home}")
 
-    q_target = HOME_Q.copy()
-    log_t, log_err = [], []
+    q_target = POSE_A.copy()
+    log_t, log_err, log_q, log_qt = [], [], [], []
 
     with mujoco.viewer.launch_passive(model, data) as viewer:
         while viewer.is_running():
@@ -78,17 +75,33 @@ def main():
                 ee_now, _ = forward_kinematics(model, data, ee_id)
                 log_t.append(t)
                 log_err.append(np.linalg.norm(tgt - ee_now))
+            elif args.mode == "smooth":
+                s = traj.min_jerk_scaling(t, DURATION)
+                #s = min(t / DURATION, 1.0)     # linear instead of min-jerk
+                q_target = POSE_A + s * (POSE_B - POSE_A)
+                log_t.append(t)
+                log_q.append(data.qpos[:N_ARM].copy())
+                log_qt.append(q_target.copy())
+
 
             data.ctrl[:N_ARM] = joint_space_pd(data, q_target)
             mujoco.mj_step(model, data)
             viewer.sync()
 
     # Save tracking error for plotting (Week 3 deliverable).
-    if log_t:
+    if args.mode == "track" and log_t:
         out = os.path.join(os.path.dirname(__file__), "..", "media", "tracking_error.csv")
         np.savetxt(out, np.column_stack([log_t, log_err]),
-                   delimiter=",", header="t,error_m", comments="")
+                delimiter=",", header="t,error_m", comments="")
         print(f"Wrote tracking error log to {out}")
+    if args.mode == "smooth" and log_t:
+        name = "smooth_minjerk.csv"  
+        #name = "smooth_linear.csv"   # change to smooth_linear.csv for the linear run
+        out = os.path.join(os.path.dirname(__file__), "..", "media", name)
+        arr = np.column_stack([log_t, np.array(log_q), np.array(log_qt)])
+        hdr = "t," + ",".join(f"q{i}" for i in range(7)) + "," + ",".join(f"qt{i}" for i in range(7))
+        np.savetxt(out, arr, delimiter=",", header=hdr, comments="")
+        print(f"Wrote {out}")
 
 
 if __name__ == "__main__":
