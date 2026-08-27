@@ -6,6 +6,8 @@ The project implements a computed-torque-style controller and investigates how
 gain selection, control rate, and time-scaling affect tracking accuracy and
 stability.
 
+![Panda arm executing a minimum-jerk point-to-point move](media/demo.gif)
+
 ## Motivation
 
 I first encountered manipulator kinematics in an undergraduate robotics course
