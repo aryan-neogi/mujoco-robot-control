@@ -2,9 +2,8 @@
 
 A simulation study of joint-space PD control and point-to-point trajectory
 generation for the Franka Emika Panda, built with [MuJoCo](https://mujoco.org/).
-The project implements a computed-torque-style controller and investigates how
-gain selection, control rate, and time-scaling affect tracking accuracy and
-stability.
+The project implements a computed-torque-style controller and measures how gain
+selection, control rate, and time-scaling affect tracking accuracy and stability.
 
 ![Panda arm executing a minimum-jerk point-to-point move](media/demo.gif)
 
@@ -16,21 +15,23 @@ moves from paper derivations to a working simulation: modelling a real 7-DOF
 arm, commanding its actuators, and measuring the closed-loop behaviour that
 results.
 
-## Current status
+## Scope
 
-**Implemented and working:**
+**Implemented:**
 
 - Simulation of the Franka Emika Panda (MuJoCo Menagerie model)
 - Joint-space PD controller with gravity/Coriolis compensation
 - Per-joint gain tuning, scaled to each joint's effective inertia
 - Minimum-jerk and linear time-scaling for point-to-point joint moves
-- Logging and analysis of commanded vs. actual joint trajectories
+- Trajectory logging and comparison of commanded vs. actual joint positions
 
-**Not yet implemented:**
+**Next steps:**
 
 - Damped least-squares inverse kinematics (stubbed in `src/kinematics.py`)
 - Cartesian-space trajectory tracking
-- Full computed-torque control with online inertia-matrix evaluation
+- Full computed-torque control with online inertia-matrix evaluation —
+  motivated by Finding 5, which indicates the residual oscillation is not
+  damping-limited
 
 ## Controller
 
@@ -42,7 +43,7 @@ tau = Kp * (q_target - q) - Kd * q_dot + h(q, q_dot)
 
 where `h(q, q_dot)` is the vector of gravity, Coriolis and centrifugal terms,
 read from MuJoCo's `qfrc_bias`. Feeding these forward cancels the arm's own
-dynamics so the PD law acts on an approximately gravity-free system.
+dynamics so that the PD law acts on an approximately gravity-free system.
 
 Gains are per-joint rather than scalar, because the effective inertia at each
 joint differs substantially — joint 1 swings the entire arm, while joint 7
@@ -58,24 +59,37 @@ Simulation runs at 1 kHz (`model.opt.timestep = 0.001`).
 ## Trajectory generation
 
 Point-to-point moves interpolate between two joint configurations using a
-time-scaling `s(t) ∈ [0,1]`:
+time-scaling `s(t) ∈ [0, 1]`:
 
 ```
 q_target(t) = q_A + s(t) * (q_B - q_A)
 ```
 
-Two scalings are compared. Linear, `s = t/T`, moves the target at constant
-velocity. Minimum-jerk, `s = 10(t/T)³ - 15(t/T)⁴ + 6(t/T)⁵`, has zero first and
-second derivatives at both endpoints, so the target starts and ends at rest.
+Two scalings are compared. **Linear**, `s = t/T`, moves the target at constant
+velocity. **Minimum-jerk**, `s = 10(t/T)³ − 15(t/T)⁴ + 6(t/T)⁵`, has zero first
+and second derivatives at both endpoints, so the target starts and ends at rest.
 
-![min-jerk vs linear](media/smooth_comparison.png)
+![min-jerk vs linear time-scaling](media/smooth_comparison.png)
+
+## Method
+
+All results below are for **joint 1** (the base joint, index 0), which travels
+furthest between the two test configurations. Tracking error is defined as
+`q − q_target`. Reported final error is the **mean over the last 0.5 s** of a
+run, with the quoted tolerance being one standard deviation over the same
+window; a single end-of-run sample is not used, because the arm exhibits a
+persistent low-amplitude oscillation (see Finding 5) that makes any instantaneous
+reading unrepresentative.
+
+Test move: `q_A = [0.0, −0.5, 0.0, −2.0, 0.0, 1.5, 0.8]` to
+`q_B = [0.8, −0.3, 0.2, −1.5, 0.0, 1.2, 0.5]` rad, over `T = 3.0` s.
 
 ## Findings
 
 ### 1. Gravity compensation eliminates steady-state error
 
-With the `qfrc_bias` feedforward term disabled, the arm settles visibly below
-its commanded pose. The offset is small rather than dramatic, which is itself
+With the `qfrc_bias` feedforward term disabled, the arm settles visibly below its
+commanded pose. The offset is small rather than dramatic, which is itself
 informative: steady-state error scales inversely with `Kp`, so the stiff
 proportional gains used here need only a small deflection to generate enough
 restoring torque to balance gravity. This also shows why raising `Kp` is not a
@@ -88,15 +102,15 @@ accurate.
 Minimum-jerk produces the expected bell-shaped velocity profile, while linear
 scaling steps to constant velocity and drops abruptly to zero at `t = T`.
 
-The cost is visible in the position plot: because minimum-jerk must reach a
+The cost is visible in the position plot. Because minimum-jerk must reach a
 higher mid-motion velocity to compensate for its gentle endpoints, it demands
-more of the controller in the middle of the move, and the arm lags noticeably
-behind the commanded target between roughly 0.5 s and 2 s. Linear scaling, with
-its lower and constant target velocity, is tracked more closely throughout.
+more of the controller during the middle of the move, and the arm lags
+noticeably behind the commanded target between roughly 0.5 s and 2 s. Linear
+scaling, with its lower and constant target velocity, is tracked more closely
+throughout. Peak joint speeds were 0.736 rad/s for minimum-jerk against
+0.570 rad/s for linear over the same 3 s move.
 
 ### 3. The two scalings are indistinguishable in final accuracy
-
-Averaged over the final 0.5 s of each run:
 
 | scaling  | mean final error | residual oscillation (1σ) | peak speed  |
 | -------- | ---------------- | ------------------------- | ----------- |
@@ -112,29 +126,52 @@ velocity profile during the move, not in where the arm ends up.
 ### 4. Control rate materially affects tracking error
 
 Halving the integration timestep from 2 ms (500 Hz) to 1 ms (1 kHz) reduced
-tracking error for both scalings — linear's final error improved from
-−0.0080 rad to the −0.004 to −0.006 rad range, and the amplitude of the residual
-velocity oscillation fell substantially. This follows from the interaction
-between gain magnitude and timestep: the damping torque is computed from the
-velocity at the start of each step and held constant across it, so a shorter
-step reduces the over-correction that produces step-to-step oscillation. It is
-the practical reason production manipulator controllers run their torque loops
-at 1 kHz or higher.
+tracking error for both scalings and visibly reduced the amplitude of the
+residual velocity oscillation. Under otherwise identical gains, linear scaling's
+final error improved from approximately −0.0080 rad at 500 Hz to −0.0036 rad at
+1 kHz.
+
+This is consistent with the interaction between gain magnitude and timestep: the
+damping torque is computed from the joint velocity at the start of each step and
+held constant across it, so a shorter step reduces the over-correction that
+produces step-to-step oscillation. It is the practical reason production
+manipulator controllers run their torque loops at 1 kHz or higher. Note that
+this mechanism is inferred from the observed dependence on timestep rather than
+measured directly.
 
 ### 5. Additional damping does not remove the residual oscillation
 
-Raising `Kd` from `[140, …]` to `[200, …]` at 1 kHz degraded performance on both
-scalings — min-jerk's final error moved from −0.0008 to −0.0028 rad, and linear's
-from −0.0055 to −0.0081 rad. The residual ±0.0016 rad oscillation is therefore
-not damping-limited, and cannot be tuned away by increasing `Kd`.
+Raising `Kd` from `[140, 140, 140, 140, 55, 40, 12]` to
+`[200, 200, 200, 200, 80, 55, 18]` at 1 kHz degraded tracking on both scalings,
+increasing final error and peak overshoot rather than reducing them. The
+residual oscillation of roughly ±0.0016 rad therefore appears not to be
+damping-limited, and cannot be removed by increasing `Kd` — consistent with the
+earlier observation that excessive derivative gain reintroduces oscillation.
 
 The likely explanation is the configuration-dependence of the manipulator's
-dynamics: the inertia seen at each joint changes as the arm moves and the joints
+dynamics: the inertia seen at each joint changes as the arm moves, and the joints
 are dynamically coupled, so a fixed-gain PD law is necessarily a compromise
 across the workspace rather than optimal at any single configuration. Addressing
 this properly requires the full computed-torque law with the inertia matrix
 evaluated online; the gravity compensation used here is its simplest component.
-This is the natural next step for the project.
+
+## Reproducibility
+
+Runs are currently terminated by closing the viewer window, so simulated
+durations vary between runs (typically 4.9–5.7 s). Because reported errors are
+averaged over the final 0.5 s rather than sampled at a single instant, this does
+not affect the comparisons above, but exact replication of individual figures
+requires fixing the run duration. Adding a `--duration` flag and a
+`--scaling {minjerk,linear}` flag, so that scalings are selected at the command
+line rather than by editing the source, is a planned improvement.
+
+## Environment
+
+- MuJoCo (Python bindings), `pip install mujoco`
+- Model: `franka_emika_panda` from
+  [mujoco_menagerie](https://github.com/google-deepmind/mujoco_menagerie)
+- Python 3.12, Windows 11
+- NumPy, Matplotlib
 
 ## Setup
 
@@ -173,7 +210,7 @@ scripts/
 ## References
 
 - K. M. Lynch and F. C. Park, _Modern Robotics: Mechanics, Planning, and
-  Control_, Cambridge University Press.
+  Control_, Cambridge University Press, 2017.
 - MuJoCo documentation and the DeepMind `mujoco_menagerie` model zoo.
 
 ## License
